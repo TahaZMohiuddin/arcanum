@@ -19,10 +19,19 @@ class User(Base):
     avatar_url = Column(String(500), nullable=True)
     is_active = Column(Boolean, default=True)
     # taste_vector: 128-dim taste fingerprint.
-    # Segments: 18 genre dims (weight 0.40) + 5 score axis dims (weight 0.20) + 65 mood tag dims (weight 0.40) + 40 buffer zeros
-    # NULL for users with <5 scored anime — vector meaningless below this threshold.
-    # Recomputed every 24hrs by APScheduler. Phase 3.4 uses <=> cosine distance for compatibility.
+    # Layout: [0-17] genre (mean-centered, weight 0.632) + [18-22] score axes
+    # (centered, weight 0.447) + [23-127] mood tags at each tag's permanent
+    # vector_dim (weight 0.632). Unweighted equivalents: 40%/20%/40% contribution.
+    # NULL for users with <5 scored anime — vector meaningless below that threshold.
+    # Recomputed by Railway cron (compute_taste_vectors), not APScheduler — see
+    # scheduler.py note. Phase 3.4 uses <=> cosine distance for compatibility.
+    #
+    # taste_vector encodes enough preference signal to be PII-adjacent.
+    # NEVER expose the raw vector via any API — only derived compatibility scores.
     taste_vector = Column(Vector(128), nullable=True)
+    taste_vector_computed_at = Column(DateTime(timezone=True), nullable=True)
+    # Last computation timestamp. Phase 3.4 compatibility cache uses this for
+    # staleness checks — e.g. skip comparing two vectors both older than 48h stale.
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 class Anime(Base):
@@ -102,6 +111,13 @@ class MoodTag(Base):
     is_suggested = Column(Boolean, default=False)
     # Silent self-referential FK for chart rollup aggregation only.
     # Never exposed during tagging. I.E. 'melancholy' rolls up to 'Emotional' parent.
+    # Permanent, append-only position (23-127) in the taste_vector mood segment.
+    # Assigned once by assign_vector_dims() in taste_vector.py, in slug order,
+    # starting from the current max + 1. Never reassigned or reordered — doing so
+    # would silently make previously-computed vectors incomparable to new ones.
+    # NULL until first assignment; unique=True prevents accidental double-assignment.
+    vector_dim = Column(Integer, nullable=True, unique=True)
+    # Silent self-referential FK for chart rollup aggregation only.
     parent_mood_id = Column(UUID(as_uuid=True), ForeignKey("mood_tags.id"), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 

@@ -5,7 +5,6 @@ from app.database import AsyncSessionLocal
 from app.models import MoodTag, UserAnimeMoodTag, Anime
 from collections import defaultdict
 import logging
-from app.llm_suggest import run_llm_suggest
 
 # TODO: Consider migrating to Supabase pg_cron in production if APScheduler becomes a bottleneck
 # TODO: Add presence TTL cleanup job here in Phase 4 (purge presence records older than 30 min)
@@ -75,19 +74,20 @@ async def aggregate_vibe_tags():
     logger.info(f"Vibe tag aggregation complete. {len(anime_tag_map)} anime updated.")
 
 def start_scheduler():
-    scheduler.add_job(
-        aggregate_vibe_tags,
-        trigger="interval",
-        hours=4,
-        id="aggregate_vibe_tags",
-        replace_existing=True,
-    )
-    scheduler.add_job(
-        run_llm_suggest,
-        trigger="interval",
-        hours=24,  # Once per day — API cost consideration
-        id="llm_suggest",
-        replace_existing=True,
-    )
+    # No jobs registered as of Phase 3.
+    #
+    # aggregate_vibe_tags runs via a dedicated Railway cron service (0 */4 * * *).
+    # It was ALSO registered here until now, meaning it fired twice every 4 hours
+    # since deployment. Removed from APScheduler — Railway cron is now the single
+    # source of truth for it.
+    #
+    # run_llm_suggest is manual-only — run by hand after seeding new anime.
+    # It was mistakenly re-added here at some point; removed again.
+    #
+    # compute_taste_vectors runs via its own Railway cron service (0 3 * * *) and
+    # is never registered here — an in-process scheduler loses its schedule on
+    # every redeploy and would double-run a full-table recompute under multiple
+    # replicas, which is a much worse failure mode than double-running aggregation.
     scheduler.start()
-    logger.info("Scheduler started. Vibe tag aggregation every 4hrs, LLM suggestions every 24hrs.")
+    logger.info("Scheduler started. No jobs registered — aggregate_vibe_tags and "
+                "compute_taste_vectors run via Railway cron. Reserved for Phase 4 presence cleanup.")
