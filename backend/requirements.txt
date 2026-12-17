@@ -1,6 +1,5 @@
-fastapi
 uvicorn[standard]
-sqlalchemy
+sqlalchemy[asyncio]
 asyncpg
 alembic
 pgvector
