@@ -1,40 +1,53 @@
 import os
 from urllib.parse import urlparse
 
-import pytest
-from sqlalchemy import create_engine, text
-from app.database import Base
-from dotenv import load_dotenv
-
-load_dotenv()
-
-# Hard guard — refuses to even start pytest against a non-local database.
-# The autouse removal narrowed the window where a stray test run could drop_all()
-# against production; it didn't close it, since test_api.py hits TestClient(app)
-# against whatever .env points at regardless of this fixture. This assertion runs
-# at collection time, before any engine or app import touches a real connection.
-_host = urlparse(os.environ.get("SYNC_DATABASE_URL", "")).hostname or ""
-assert _host in {"localhost", "127.0.0.1", "db", "arcanum_db"}, (
-    f"REFUSING to run tests — SYNC_DATABASE_URL points at '{_host}', "
-    f"not a local database. Fix .env before running pytest."
+# Tests always run against a dedicated *_test database. The URL is pinned BEFORE
+# anything imports app.database. Its load_dotenv(override=False) won't overwrite
+# values already set here, so .env can never redirect a test run to dev or prod.
+TEST_DB = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql://arcanum:arcanum@localhost:5432/arcanum_test"
 )
+_url = urlparse(TEST_DB)
+
+# Explicit raises, not asserts: this is a safety check, and asserts vanish under python -O.
+if _url.hostname not in {"localhost", "127.0.0.1", "db", "arcanum_db"}:
+    raise RuntimeError(
+        f"REFUSING to run tests: TEST_DATABASE_URL host is {_url.hostname!r}, not local."
+    )
+if not _url.path.lstrip("/").endswith("_test"):
+    raise RuntimeError(
+        f"REFUSING to run tests: {_url.path.lstrip('/')!r} is not a *_test database, "
+        "and create_tables drops every table on teardown."
+    )
+os.environ["SYNC_DATABASE_URL"] = TEST_DB
+os.environ["DATABASE_URL"] = TEST_DB.replace("postgresql://", "postgresql+asyncpg://", 1)
+
+import pytest  # noqa: E402  (everything below must import after the env is pinned)
+from sqlalchemy import create_engine, text  # noqa: E402
+from app.database import Base  # noqa: E402
+# Registers every table on Base.metadata. Without this, create_all() only builds the
+# tables of whatever modules happen to be imported already, which depends on test order.
+from app import models  # noqa: E402,F401
 
 
 @pytest.fixture(scope="session")
 def create_tables():
     """Create all tables before tests run, drop after.
-    NOT autouse — request explicitly in any test needing a live DB.
-    The module-level assertion above already guarantees this only ever
-    touches a local database, but keeping it non-autouse still avoids
-    the unnecessary connection cost for pure-function tests.
+    NOT autouse: request explicitly in any test needing a live DB.
+    The guards above ensure this only ever touches a local database whose name
+    ends in _test, so the drop_all() calls below can't reach dev data.
     """
-    SYNC_DATABASE_URL = os.getenv("SYNC_DATABASE_URL")
-    engine = create_engine(SYNC_DATABASE_URL)
+    engine = create_engine(TEST_DB)
 
     with engine.connect() as conn:
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         conn.commit()
 
+    # Drop first: an interrupted earlier run leaves its tables behind, and create_all()
+    # never alters an existing table. A model that gained a column since then would
+    # fail with UndefinedColumnError. Starting clean makes each run independent.
+    Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     yield
     Base.metadata.drop_all(bind=engine)
+    engine.dispose()

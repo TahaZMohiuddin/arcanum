@@ -2,8 +2,8 @@ import pytest
 from fastapi.testclient import TestClient
 from app.main import app
 
-# Builds the schema on an empty DB (CI). Local tests don't need this, but the fixture's
-# teardown drops all tables, so only run pytest locally against a throwaway test DB.
+# conftest.py pins every test run to the *_test database, so create_tables'
+# drop_all() at teardown can never touch dev or production data.
 pytestmark = pytest.mark.usefixtures("create_tables")
 
 client = TestClient(app)

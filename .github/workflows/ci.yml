@@ -20,7 +20,7 @@ jobs:
         env:
           POSTGRES_USER: arcanum
           POSTGRES_PASSWORD: arcanum
-          POSTGRES_DB: arcanum
+          POSTGRES_DB: arcanum_test
         ports:
           - 5432:5432  # Expose Postgres on the standard port inside the VM
         # Wait for Postgres to be ready
@@ -32,13 +32,11 @@ jobs:
           --health-retries 5
 
     env:
-      # GitHub Actions has no access to local .env file in CI
-      # asyncpg is the async driver FastAPI uses for queries
-      DATABASE_URL: postgresql+asyncpg://arcanum:arcanum@localhost:5432/arcanum
-      # psycopg2 is the sync driver Alembic uses for migrations
-      SYNC_DATABASE_URL: postgresql://arcanum:arcanum@localhost:5432/arcanum
-      # Fake secret key for CI - used to sign JWTs during testing
-      # Never use a real secret key here - file is public
+      # conftest.py pins both the sync and async URLs from this one variable, and
+      # refuses to run unless the database name ends in _test.
+      TEST_DATABASE_URL: postgresql://arcanum:arcanum@localhost:5432/arcanum_test
+      # Fake secret key for CI, used to sign JWTs during testing.
+      # Never use a real secret key here, since this file is public.
       SECRET_KEY: ci-test-secret-key
 
     steps:
@@ -55,6 +53,19 @@ jobs:
         run: |
           cd backend
           pip install -r requirements.txt
+
+      # Step 3b: Migrations must build the schema from scratch AND match models.py.
+      # `alembic check` fails when a model has a table or column that no migration
+      # creates, which is how a forgotten migration would otherwise reach production.
+      - name: Check migrations
+        env:
+          # alembic reads SYNC_DATABASE_URL; app.database needs DATABASE_URL to import.
+          SYNC_DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+        run: |
+          cd backend
+          alembic upgrade head
+          alembic check
 
       # Step 4: Run pytest
       - name: Run tests
