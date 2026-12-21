@@ -6,7 +6,12 @@ import os
 import sys
 from dotenv import load_dotenv
 
-load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'), override=True)
+# Same pattern as app/database.py: load .env only if it exists, and never let it
+# override variables already in the environment. override=True used to make a local
+# .env beat what `railway run` injects, so "production" migrations hit local Docker.
+dotenv_path = os.path.join(os.path.dirname(__file__), "..", ".env")
+if os.path.exists(dotenv_path):
+    load_dotenv(dotenv_path, override=False)
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from app.database import Base
